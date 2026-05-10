@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Delta Estates F1 Challenge</title>
+    <style>
+        :root {
+            --f1-red: #e10600;
+            --road-grey: #333;
+            --grass-green: #27ae60;
+        }
+        body {
+            background: #1a1a1a;
+            color: #fff;
+            font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            overflow: hidden;
+        }
+        #game-container {
+            position: relative;
+            box-shadow: 0 0 50px rgba(0,0,0,0.5);
+            border: 5px solid var(--f1-red);
+            border-radius: 8px;
+            overflow: hidden;
+        }
+        canvas {
+            display: block;
+            background-color: var(--grass-green);
+        }
+        .hud {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            pointer-events: none;
+            background: rgba(0,0,0,0.7);
+            padding: 15px;
+            border-left: 4px solid var(--f1-red);
+            border-radius: 4px;
+        }
+        .stat-label { font-size: 12px; text-transform: uppercase; color: #aaa; margin-bottom: 2px; }
+        .stat-value { font-size: 24px; font-weight: bold; font-family: monospace; }
+        
+        #overlay {
+            position: absolute;
+            inset: 0;
+            background: rgba(0,0,0,0.85);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+            z-index: 10;
+        }
+        .btn-start {
+            background: var(--f1-red);
+            color: white;
+            border: none;
+            padding: 15px 40px;
+            font-size: 20px;
+            font-weight: bold;
+            cursor: pointer;
+            border-radius: 4px;
+            text-transform: uppercase;
+            transition: transform 0.2s;
+        }
+        .btn-start:hover { transform: scale(1.05); }
+        h1 { margin-bottom: 10px; color: var(--f1-red); }
+    </style>
+</head>
+<body>
+
+    <div id="game-container">
+        <canvas id="gameCanvas"></canvas>
+        
+        <div class="hud">
+            <div class="stat-label">Dystans (m)</div>
+            <div id="score" class="stat-value">0</div>
+            <div style="margin-top: 10px;" class="stat-label">Fundusze ($)</div>
+            <div id="money-val" class="stat-value" style="color: #f1c40f;">0</div>
+            <div style="margin-top: 10px;" class="stat-label">Prędkość (km/h)</div>
+            <div id="speed-val" class="stat-value">0</div>
+        </div>
+
+        <div id="overlay">
+            <h1 id="msg-title">DELTA ESTATES F1</h1>
+            <p id="msg-body">Używaj strzałek lub klawiszy A/D do omijania innych bolidów.</p>
+            <button class="btn-start" onclick="startGame()">Start wyścigu</button>
+        </div>
+    </div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const scoreEl = document.getElementById('score');
+const moneyEl = document.getElementById('money-val');
+const speedEl = document.getElementById('speed-val');
+const overlay = document.getElementById('overlay');
+const msgTitle = document.getElementById('msg-title');
+
+// Responsywność
+canvas.width = 450;
+canvas.height = 650;
+
+let gameRunning = false;
+let score = 0;
+let money = 0;
+let gameSpeed = 9.0; // Zwiększono bazową prędkość z 7.2 na 9.0
+let roadOffset = 0;
+let frameCount = 0;
+
+// Dokładne wyliczenie centrów pasów
+const lanes = [94, 181, 269, 356]; 
+
+const player = {
+    currentLane: 1, // Startujemy na drugim pasie (indeks 1)
+    x: lanes[1] - 25,
+    y: canvas.height - 130,
+    w: 50,
+    h: 90,
+    targetX: lanes[1] - 25,
+    speed: 15,
+    color: '#e10600'
+};
+
+let enemies = [];
+let bonuses = [];
+
+/**
+ * Rysuje zaawansowany model bolidu F1
+ */
+function drawF1Car(x, y, color, isPlayer = false) {
+    const w = 50;
+    const h = 90;
+
+    // Cień pod autem
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.fillRect(x + 4, y + 4, w, h);
+
+    // Opony (Szerokie opony F1)
+    ctx.fillStyle = '#111';
+    // Przednie
+    ctx.fillRect(x - 8, y + 18, 12, 18); 
+    ctx.fillRect(x + w - 4, y + 18, 12, 18);
+    // Tylne
+    ctx.fillRect(x - 10, y + h - 35, 15, 22);
+    ctx.fillRect(x + w - 5, y + h - 35, 15, 22);
+
+    // Aerodynamika: Przednie skrzydło
+    ctx.fillStyle = '#222';
+    ctx.fillRect(x - 12, y + 8, w + 24, 6);
+    ctx.fillRect(x - 12, y + 4, 4, 10); // Pionowe końcówki
+    ctx.fillRect(x + w + 8, y + 4, 4, 10);
+
+    // Karoseria - Sidepody i sekcja środkowa
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(x + 10, y + 15); // Nos
+    ctx.lineTo(x + w - 10, y + 15);
+    ctx.lineTo(x + w - 2, y + 45); // Sidepod prawy
+    ctx.lineTo(x + w - 5, y + h - 15);
+    ctx.lineTo(x + 5, y + h - 15);
+    ctx.lineTo(x + 2, y + 45); // Sidepod lewy
+    ctx.closePath();
+    ctx.fill();
+
+    // Nos bolidu
+    ctx.fillStyle = color;
+    ctx.fillRect(x + w/2 - 7, y, 14, 35);
+
+    // Kokpit i System HALO
+    ctx.fillStyle = '#000';
+    ctx.beginPath();
+    ctx.arc(x + w/2, y + 42, 7, 0, Math.PI * 2);
+    ctx.fill();
+    
+    // Obramowanie HALO
+    ctx.strokeStyle = '#333';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(x + w/2, y + 42, 9, Math.PI, 0);
+    ctx.stroke();
+
+    // Wlot powietrza nad głową kierowcy (Airbox)
+    ctx.fillStyle = '#111';
+    ctx.fillRect(x + w/2 - 5, y + 55, 10, 8);
+
+    // Tylne skrzydło (DRS)
+    ctx.fillStyle = '#222';
+    ctx.fillRect(x - 8, y + h - 8, w + 16, 8); // Główny płat
+    ctx.fillRect(x - 8, y + h - 15, 4, 15); // Lewa płyta boczna
+    ctx.fillRect(x + w + 4, y + h - 15, 4, 15); // Prawa płyta boczna
+
+    // Branding Delta Estates dla gracza
+    if (isPlayer) {
+        ctx.fillStyle = 'white';
+        ctx.font = 'bold 9px Arial';
+        ctx.textAlign = 'center';
+        ctx.fillText('DELTA', x + w/2, y + 75);
+    }
+}
+
+function drawBonus(x, y) {
+    const radius = 15;
+    
+    // Cień monety
+    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    ctx.beginPath();
+    ctx.arc(x + 2, y + 2, radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Złoty krążek
+    ctx.fillStyle = '#f1c40f';
+    ctx.strokeStyle = '#d4af37';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Symbol dolara
+    ctx.fillStyle = '#b8860b';
+    ctx.font = 'bold 18px Arial';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('$', x, y + 1);
+}
+
+function spawnEnemy() {
+    const laneIdx = Math.floor(Math.random() * lanes.length);
+    const colors = ['#f1c40f', '#3498db', '#ffffff', '#9b59b6'];
+    
+    // Sprawdź czy pas nie jest zajęty zbyt blisko
+    const tooClose = enemies.some(e => e.lane === laneIdx && e.y < 250);
+    if (tooClose) return;
+
+    enemies.push({
+        x: lanes[laneIdx] - 25, // Centrowanie bolidu na pasie
+        y: -150,
+        lane: laneIdx,
+        speed: gameSpeed * 0.7 + (Math.random() * 2),
+        color: colors[Math.floor(Math.random() * colors.length)]
+    });
+}
+
+function spawnBonus() {
+    const laneIdx = Math.floor(Math.random() * lanes.length);
+    // Nie spawnuje bonusu, jeśli w tym miejscu jest już wróg
+    const tooClose = enemies.some(e => e.lane === laneIdx && Math.abs(e.y - (-50)) < 150);
+    if (tooClose) return;
+
+    bonuses.push({
+        x: lanes[laneIdx], // Środek pasa dla monety
+        y: -50,
+        lane: laneIdx
+    });
+}
+
+function update() {
+    if (!gameRunning) return;
+
+    // Ruch gracza (płynny do docelowego pasa)
+    const dx = player.targetX - player.x;
+    player.x += dx * 0.25; // Zwiększono responsywność skrętu z 0.2 na 0.25
+
+    // Przesuwanie drogi
+    roadOffset += gameSpeed;
+    if (roadOffset > 100) roadOffset = 0;
+
+    for (let i = enemies.length - 1; i >= 0; i--) {
+        enemies[i].y += gameSpeed;
+        
+        // Kolizja z wrogiem
+        const hitPadding = 6; // Nieco bardziej rygorystyczne kolizje
+        if (player.x + hitPadding < enemies[i].x + 50 - hitPadding &&
+            player.x + 50 - hitPadding > enemies[i].x + hitPadding &&
+            player.y + hitPadding < enemies[i].y + 90 - hitPadding &&
+            player.y + 90 - hitPadding > enemies[i].y + hitPadding) {
+            endGame();
+        }
+
+        if (enemies[i].y > canvas.height) {
+            enemies.splice(i, 1);
+            score += 15; // Więcej punktów za trudniejsze omijanie
+        }
+    }
+
+    // Zarządzanie bonusami
+    for (let i = bonuses.length - 1; i >= 0; i--) {
+        bonuses[i].y += gameSpeed;
+
+        // Kolizja z bonusem (okrąg vs prostokąt)
+        const dist = Math.hypot(player.x + 25 - bonuses[i].x, player.y + 45 - bonuses[i].y);
+        if (dist < 40) {
+            money += 100;
+            bonuses.splice(i, 1);
+            // Efekt wizualny zebrania można by dodać tutaj
+            continue;
+        }
+
+        if (bonuses[i].y > canvas.height) {
+            bonuses.splice(i, 1);
+        }
+    }
+
+    // Trudność i spawnowanie
+    frameCount++;
+    if (frameCount % 60 === 0) {
+        gameSpeed += 0.08; // Szybsze narastanie prędkości (z 0.06 na 0.08)
+        score += 2;
+    }
+    
+    // Znacznie częstszy spawn (z 45 na 32 klatki)
+    if (frameCount % 32 === 0) {
+        spawnEnemy();
+        // 50% szansy na drugiego przeciwnika
+        if (Math.random() < 0.5) {
+            spawnEnemy();
+        }
+        // 15% szansy na trzeciego przeciwnika (bardzo trudne!)
+        if (Math.random() < 0.15) {
+            spawnEnemy();
+        }
+    }
+    
+    if (frameCount % 180 === 0) spawnBonus(); // Bonusy rzadziej, by utrudnić zbieranie funduszy
+
+    scoreEl.innerText = Math.floor(score);
+    moneyEl.innerText = money;
+    speedEl.innerText = Math.floor(gameSpeed * 22); // Przeskalowany licznik prędkości
+
+    draw();
+    requestAnimationFrame(update);
+}
+
+function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // Trawa
+    ctx.fillStyle = '#27ae60';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Droga
+    ctx.fillStyle = '#333';
+    ctx.fillRect(50, 0, canvas.width - 100, canvas.height);
+
+    // Krawężniki
+    const curbHeight = 40;
+    for (let i = -curbHeight; i < canvas.height + curbHeight; i += curbHeight) {
+        ctx.fillStyle = (Math.floor((i + roadOffset) / curbHeight) % 2 === 0) ? '#fff' : '#e10600';
+        ctx.fillRect(50, i + (roadOffset % curbHeight), 10, curbHeight);
+        ctx.fillRect(canvas.width - 60, i + (roadOffset % curbHeight), 10, curbHeight);
+    }
+
+    // Linie pasów
+    ctx.setLineDash([30, 50]);
+    ctx.strokeStyle = 'rgba(255,255,255,0.2)';
+    ctx.lineWidth = 4;
+    for (let l = 1; l < lanes.length; l++) {
+        ctx.beginPath();
+        ctx.moveTo(50 + (l * (canvas.width - 100) / 4), 0);
+        ctx.lineTo(50 + (l * (canvas.width - 100) / 4), canvas.height);
+        ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    // Elementy gry
+    bonuses.forEach(b => drawBonus(b.x, b.y));
+    enemies.forEach(e => drawF1Car(e.x, e.y, e.color));
+    drawF1Car(player.x, player.y, player.color, true);
+}
+
+function startGame() {
+    score = 0;
+    money = 0;
+    gameSpeed = 9.0; // Start z wysokiego poziomu
+    enemies = [];
+    bonuses = [];
+    player.currentLane = 1;
+    player.x = lanes[1] - 25;
+    player.targetX = player.x;
+    gameRunning = true;
+    overlay.style.display = 'none';
+    moneyEl.innerText = "0";
+    update();
+}
+
+function endGame() {
+    gameRunning = false;
+    overlay.style.display = 'flex';
+    msgTitle.innerText = "KRAKSA!";
+    document.querySelector('.btn-start').innerText = "Spróbuj ponownie";
+}
+
+// Sterowanie oparte na indeksach pasów
+window.addEventListener('keydown', e => {
+    if (e.key === 'ArrowLeft' || e.key === 'a') {
+        if (player.currentLane > 0) {
+            player.currentLane--;
+            player.targetX = lanes[player.currentLane] - 25;
+        }
+    }
+    if (e.key === 'ArrowRight' || e.key === 'd') {
+        if (player.currentLane < lanes.length - 1) {
+            player.currentLane++;
+            player.targetX = lanes[player.currentLane] - 25;
+        }
+    }
+});
+
+// Pierwsze rysowanie
+draw();
+</script>
+</body>
+</html>
